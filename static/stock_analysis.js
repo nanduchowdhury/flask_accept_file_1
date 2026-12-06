@@ -1322,6 +1322,11 @@ class StockAnalysisMain {
                         "description": "Stocks that have moved substantially higher from their 52-week lows and are showing improving price momentum.",
                         "methodology": "Stocks are ranked using percentage recovery from the 52-week low, recent returns and position relative to the 20 and 50 DMA."
                     },
+                    "potential_big_return": {
+                        "name": "Potential Big Return Stocks",
+                        "description": "Stocks showing strong potential for outsized returns supported by quarterly earnings acceleration, revenue growth, and expanding profit margins.",
+                        "methodology": "Stocks are scored and ranked based on quarterly net income growth, revenue growth, margin expansion, earnings surprises, and support above moving averages (50 DMA and 200 DMA)."
+                    },
                     "volume": {
                         "name": "High RVOL Stocks",
                         "description": "Stocks experiencing unusually high trading volume compared with their recent normal activity.",

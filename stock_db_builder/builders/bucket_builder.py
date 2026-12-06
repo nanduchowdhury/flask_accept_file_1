@@ -141,6 +141,103 @@ class BucketBuilder:
             return None
 
     # =========================================================
+    # Earnings & Results Extraction
+    # =========================================================
+
+    def _get_earnings_results(self, ticker):
+
+        results = {
+            "net_income_growth": None,
+            "revenue_growth": None,
+            "margin_expansion": None,
+            "positive_income": False,
+            "earnings_surprise": None
+        }
+
+        try:
+            t = yf.Ticker(ticker)
+
+            # Quarterly income statement
+            inc = None
+            try:
+                inc = t.quarterly_income_stmt
+                if inc is None or inc.empty:
+                    inc = t.quarterly_financials
+            except Exception:
+                pass
+
+            if inc is not None and not inc.empty:
+                cols = list(inc.columns)
+                if len(cols) >= 2:
+                    cols_sorted = sorted(cols, reverse=True)
+                    latest_col = cols_sorted[0]
+                    prev_col = cols_sorted[1]
+                    yoy_col = cols_sorted[4] if len(cols_sorted) >= 5 else None
+                    comp_col = yoy_col if yoy_col is not None else prev_col
+
+                    def get_val(df_in, col, names):
+                        for name in names:
+                            for idx in df_in.index:
+                                if str(idx).strip().lower() == name.lower():
+                                    val = df_in.loc[idx, col]
+                                    if pd.notna(val):
+                                        return float(val)
+                        return None
+
+                    rev_names = ["Total Revenue", "Operating Revenue", "Revenue"]
+                    net_inc_names = ["Net Income", "Net Income Common Stockholders", "Net Income Continuous Operations"]
+
+                    curr_rev = get_val(inc, latest_col, rev_names)
+                    prev_rev = get_val(inc, comp_col, rev_names)
+
+                    curr_inc = get_val(inc, latest_col, net_inc_names)
+                    prev_inc = get_val(inc, comp_col, net_inc_names)
+
+                    if curr_inc is not None:
+                        results["positive_income"] = (curr_inc > 0)
+
+                    if curr_inc is not None and prev_inc is not None and prev_inc != 0:
+                        results["net_income_growth"] = round(((curr_inc - prev_inc) / abs(prev_inc)) * 100, 2)
+
+                    if curr_rev is not None and prev_rev is not None and prev_rev > 0:
+                        results["revenue_growth"] = round(((curr_rev - prev_rev) / prev_rev) * 100, 2)
+
+                    if curr_rev is not None and curr_rev > 0 and prev_rev is not None and prev_rev > 0 and curr_inc is not None and prev_inc is not None:
+                        curr_margin = (curr_inc / curr_rev) * 100
+                        prev_margin = (prev_inc / prev_rev) * 100
+                        results["margin_expansion"] = round(curr_margin - prev_margin, 2)
+
+            # Earnings surprise
+            try:
+                ed = t.earnings_dates
+                if ed is not None and not ed.empty:
+                    if "Surprise(%)" in ed.columns:
+                        surprises = ed["Surprise(%)"].dropna()
+                        if not surprises.empty:
+                            val = float(surprises.iloc[0])
+                            results["earnings_surprise"] = round(val * 100 if abs(val) < 1 else val, 2)
+            except Exception:
+                pass
+
+            # Fallback to info if still missing growth metrics
+            if results["net_income_growth"] is None or results["revenue_growth"] is None:
+                try:
+                    info = t.info or {}
+                    if results["net_income_growth"] is None and info.get("earningsGrowth") is not None:
+                        results["net_income_growth"] = round(float(info["earningsGrowth"]) * 100, 2)
+                    if results["revenue_growth"] is None and info.get("revenueGrowth") is not None:
+                        results["revenue_growth"] = round(float(info["revenueGrowth"]) * 100, 2)
+                    if not results["positive_income"] and info.get("trailingEps") is not None:
+                        results["positive_income"] = (float(info["trailingEps"]) > 0)
+                except Exception:
+                    pass
+
+        except Exception:
+            pass
+
+        return results
+
+    # =========================================================
     # Analyse stock
     # =========================================================
 
@@ -337,6 +434,55 @@ class BucketBuilder:
             )
 
             # =================================================
+            # EARNINGS & RESULTS
+            # =================================================
+
+            earnings_results = self._get_earnings_results(ticker)
+
+            # =================================================
+            # POTENTIAL BIG RETURN SCORE
+            # =================================================
+
+            potential_big_return_score = 0
+
+            net_growth = earnings_results.get("net_income_growth")
+            rev_growth = earnings_results.get("revenue_growth")
+            margin_exp = earnings_results.get("margin_expansion")
+            surprise = earnings_results.get("earnings_surprise")
+
+            if net_growth is not None and net_growth > 0:
+                potential_big_return_score += 1
+                if net_growth >= 15:
+                    potential_big_return_score += 1
+                if net_growth >= 30:
+                    potential_big_return_score += 1
+
+            if rev_growth is not None and rev_growth > 0:
+                potential_big_return_score += 1
+                if rev_growth >= 10:
+                    potential_big_return_score += 1
+                if rev_growth >= 25:
+                    potential_big_return_score += 1
+
+            if earnings_results.get("positive_income"):
+                potential_big_return_score += 1
+
+            if margin_exp is not None and margin_exp > 0:
+                potential_big_return_score += 1
+
+            if surprise is not None and surprise > 0:
+                potential_big_return_score += 1
+
+            if above_50dma:
+                potential_big_return_score += 1
+
+            if above_200dma:
+                potential_big_return_score += 1
+
+            if returns["3M"] is not None and returns["3M"] > 0:
+                potential_big_return_score += 1
+
+            # =================================================
             # MOMENTUM SCORE
             # =================================================
 
@@ -498,6 +644,8 @@ class BucketBuilder:
                     "rsi": rsi
                 },
 
+                "earnings": earnings_results,
+
                 "scores": {
                     "momentum":
                         momentum_score,
@@ -506,7 +654,9 @@ class BucketBuilder:
                     "accumulation":
                         accumulation_score,
                     "recovery":
-                        recovery_score
+                        recovery_score,
+                    "potential_big_return":
+                        potential_big_return_score
                 }
             }
 
@@ -772,6 +922,65 @@ class BucketBuilder:
 
             reasons.append(
                 f"1M return is +{returns['1M']:.2f}%"
+            )
+
+        return reasons
+
+    # =========================================================
+    # POTENTIAL BIG RETURN REASONS
+    # =========================================================
+
+    def _potential_big_return_reasons(self, stock):
+
+        reasons = []
+
+        earnings = stock.get("earnings", {})
+        returns = stock["returns"]
+        ma = stock["moving_average"]
+
+        net_growth = earnings.get("net_income_growth")
+        rev_growth = earnings.get("revenue_growth")
+        margin_exp = earnings.get("margin_expansion")
+        surprise = earnings.get("earnings_surprise")
+
+        if net_growth is not None and net_growth > 0:
+            reasons.append(
+                f"Quarterly earnings/net income growth is +{net_growth:.2f}%"
+            )
+
+        if rev_growth is not None and rev_growth > 0:
+            reasons.append(
+                f"Quarterly revenue growth is +{rev_growth:.2f}%"
+            )
+
+        if margin_exp is not None and margin_exp > 0:
+            reasons.append(
+                f"Net profit margin expanded by +{margin_exp:.2f}%"
+            )
+
+        if surprise is not None and surprise > 0:
+            reasons.append(
+                f"Reported positive earnings surprise of +{surprise:.2f}%"
+            )
+
+        if earnings.get("positive_income"):
+            reasons.append(
+                "Company reported profitable quarterly net income"
+            )
+
+        if ma["above_50dma"]:
+            reasons.append(
+                "Price is above 50 DMA"
+            )
+
+        if ma["above_200dma"]:
+            reasons.append(
+                "Price is above 200 DMA"
+            )
+
+        if returns["3M"] is not None and returns["3M"] > 0:
+            reasons.append(
+                f"3M return is +{returns['3M']:.2f}%"
             )
 
         return reasons
@@ -1232,6 +1441,46 @@ class BucketBuilder:
             recovery_top50.append(item)
 
         # =====================================================
+        # POTENTIAL BIG RETURN
+        # =====================================================
+
+        potential_big_return_data = []
+
+        for stock in analysed:
+
+            potential_big_return_data.append({
+                "ticker": stock["ticker"],
+                "score": stock["scores"]["potential_big_return"],
+                "net_income_growth": stock.get("earnings", {}).get("net_income_growth"),
+                "revenue_growth": stock.get("earnings", {}).get("revenue_growth"),
+                "return_3m": stock["returns"]["3M"],
+                "above_50dma": stock["moving_average"]["above_50dma"],
+                "above_200dma": stock["moving_average"]["above_200dma"],
+                "reasons": self._potential_big_return_reasons(stock)
+            })
+
+        potential_big_return_data = sorted(
+            potential_big_return_data,
+            key=lambda x: (
+                x["score"],
+                x["net_income_growth"] or -999,
+                x["revenue_growth"] or -999,
+                x["return_3m"] or -999
+            ),
+            reverse=True
+        )
+
+        potential_big_return_top50 = []
+
+        for rank, item in enumerate(
+            potential_big_return_data[:self.top_n],
+            start=1
+        ):
+
+            item["rank"] = rank
+            potential_big_return_top50.append(item)
+
+        # =====================================================
         # HIGH RVOL
         # =====================================================
 
@@ -1495,6 +1744,10 @@ class BucketBuilder:
                 "top50": recovery_top50
             },
 
+            "potential_big_return": {
+                "top50": potential_big_return_top50
+            },
+
             "volume": {
                 "high_rvol": high_rvol_top50
             },
@@ -1531,4 +1784,3 @@ class BucketBuilder:
             f"Saved bucket database: "
             f"{output_path}"
         )
-
